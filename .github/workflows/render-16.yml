@@ -1,0 +1,56 @@
+name: render-16-test
+on:
+  workflow_dispatch:
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - name: Install ffmpeg 8.x (static build)
+        run: |
+          set -e
+          curl -fSL -o ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+          tar -xf ffmpeg.tar.xz
+          sudo install -m 755 ffmpeg-*-static/ffmpeg /usr/local/bin/ffmpeg
+          sudo install -m 755 ffmpeg-*-static/ffprobe /usr/local/bin/ffprobe
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+      - name: Download inputs
+        run: |
+          set -e
+          mkdir -p in
+          curl -fSL -o in/source.part.00 "https://muse.ai/files/1467218573145814/1824791415474338/k39hbae5cavfnaeum9f3c1hk/source.part.00"
+          curl -fSL -o in/source.part.01 "https://muse.ai/files/1467218573145814/1884559839388978/19gbqmokq9mumbbwfo33mg21/source.part.01"
+          curl -fSL -o in/source.part.02 "https://muse.ai/files/1467218573145814/2222685461661488/myhtkemoaqsyffwd4pu7w3yj/source.part.02"
+          curl -fSL -o in/source.part.03 "https://muse.ai/files/1467218573145814/2052083342136320/lo0yckb8x79maz62l53t2qda/source.part.03"
+          curl -fSL -o in/source.part.04 "https://muse.ai/files/1467218573145814/1628747535691397/g0iifu695aacu6qbzk6k0cv7/source.part.04"
+          cat in/source.part.00 in/source.part.01 in/source.part.02 in/source.part.03 in/source.part.04 > in/source.mp4
+          echo "bfa91a54afaf8cc779dbf51569999cd17385a7c4089f76b9f9213f36f94c08ad  in/source.mp4" | sha256sum -c -
+          curl -fSL -o in/horror.cube "https://muse.ai/files/1467218573145814/1714849736894180/dgn7m1ei73bk53zfl4vnypfn/horror.cube"
+          curl -fSL -o in/fog_white_alpha_v2.mov "https://muse.ai/files/1467218573145814/1397810098941598/bldfztudz17gyx3ajvcu0wy1/fog_white_alpha_v2.mov"
+          curl -fSL -o in/flicker_black_alpha.mov "https://muse.ai/files/1467218573145814/1806597554383224/eo1eonzz4hcte9oy0se9g0yg/flicker_black_alpha.mov"
+          curl -fSL -o in/ambience.mp3 "https://muse.ai/files/1467218573145814/2057721164922546/an1mwwpo4odxjmt0pf2zplss/ambience.mp3"
+          ls -lh in/
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 in/source.mp4
+      - name: Render V4 (locked recipe)
+        run: |
+          set -e
+          date +%s > render_start.txt
+          ffmpeg -y -v error -stats -t 686.552 -i in/source.mp4 -stream_loop -1 -i in/fog_white_alpha_v2.mov -stream_loop -1 -i in/flicker_black_alpha.mov -stream_loop -1 -i in/ambience.mp3 -filter_complex "[0:v]lut3d=file=in/horror.cube,vignette=angle=PI/6,noise=alls=10:allf=t,format=yuv420p[vg];[1:v]scale=1920:1080[fog];[vg][fog]overlay=0:0:eof_action=endall,format=yuv420p[fogged];[2:v]scale=1920:1080[flick];[fogged][flick]overlay=0:0:eof_action=endall,format=yuv420p[vout];[0:a]volume=13dB,alimiter=limit=0.89:level=false[voice];[3:a]atrim=0:686.552,asetpts=PTS-STARTPTS,volume=0.22,afade=t=in:st=0:d=2,afade=t=out:st=683.552:d=3,aresample=48000,aformat=channel_layouts=stereo[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=0,alimiter=limit=0.89:level=false[aout]" -map "[vout]" -map "[aout]" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -r 24 -c:a aac -b:a 192k -t 686.552 -shortest 16_v4.mp4
+          date +%s > render_end.txt
+          ls -lh 16_v4.mp4
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 16_v4.mp4
+          ffmpeg -y -v error -i 16_v4.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume" || true
+          ffmpeg -y -v error -ss 300 -i 16_v4.mp4 -frames:v 1 frame_300s.jpg
+      - name: Publish result as Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release delete test-16 -y || true
+          gh release create test-16 --title "Test 16 - V4 render" --notes "GitHub Actions test render of #16 with locked V4 recipe. Source 686.552s."
+          gh release upload test-16 16_v4.mp4 frame_300s.jpg --clobber
+          echo "render_seconds=$(( $(cat render_end.txt) - $(cat render_start.txt) ))" | tee render_time.txt
+          gh release upload test-16 render_time.txt --clobber
