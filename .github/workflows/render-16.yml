@@ -8,7 +8,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Install ffmpeg 8.x (static build)
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg (static build)
         run: |
           set -e
           curl -fSL -o ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
@@ -42,15 +43,15 @@ jobs:
           date +%s > render_end.txt
           ls -lh 16_v4.mp4
           ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 16_v4.mp4
-          ffmpeg -y -v error -i 16_v4.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume" || true
+          ffmpeg -y -v info -i 16_v4.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume" || echo "volumedetect: no output"
           ffmpeg -y -v error -ss 300 -i 16_v4.mp4 -frames:v 1 frame_300s.jpg
       - name: Publish result as Release asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          gh release delete test-16 -y || true
-          gh release create test-16 --title "Test 16 - V4 render" --notes "GitHub Actions test render of #16 with locked V4 recipe. Source 686.552s."
-          gh release upload test-16 16_v4.mp4 frame_300s.jpg --clobber
+          gh release delete test-16 -y --repo trianahalona-art/horror-render || true
+          gh release create test-16 --repo trianahalona-art/horror-render --title "Test 16 - V4 render" --notes "GitHub Actions test render of #16 with locked V4 recipe. Source 686.552s."
+          gh release upload test-16 16_v4.mp4 frame_300s.jpg --repo trianahalona-art/horror-render --clobber
           echo "render_seconds=$(( $(cat render_end.txt) - $(cat render_start.txt) ))" | tee render_time.txt
-          gh release upload test-16 render_time.txt --clobber
+          gh release upload test-16 render_time.txt --repo trianahalona-art/horror-render --clobber
