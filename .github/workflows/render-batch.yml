@@ -1,4 +1,5 @@
 name: render-batch
+run-name: render-batch-${{ inputs.num }}-${{ inputs.mode }}
 on:
   workflow_dispatch:
     inputs:
