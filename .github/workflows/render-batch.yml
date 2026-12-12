@@ -1,0 +1,110 @@
+name: render-batch
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "render or publish"
+        required: true
+        default: "render"
+      num:
+        description: "video number"
+        required: true
+      asset_name:
+        description: "final asset filename"
+        required: true
+      duration:
+        description: "source duration seconds (render mode)"
+        required: false
+        default: "0"
+      sha256:
+        description: "sha256 of joined input file"
+        required: true
+      part_urls:
+        description: "comma-separated part URLs in order"
+        required: true
+      asset_urls:
+        description: "comma-separated V4 asset URLs: cube,fog,flicker,ambience"
+        required: false
+        default: ""
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg (static build)
+        if: inputs.mode == 'render'
+        run: |
+          set -e
+          curl -fSL -o ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+          tar -xf ffmpeg.tar.xz
+          sudo install -m 755 ffmpeg-*-static/ffmpeg /usr/local/bin/ffmpeg
+          sudo install -m 755 ffmpeg-*-static/ffprobe /usr/local/bin/ffprobe
+          ffmpeg -version | head -1
+      - name: Download and join parts
+        env:
+          PART_URLS: ${{ inputs.part_urls }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -e
+          mkdir -p in
+          IFS=',' read -ra URLS <<< "$PART_URLS"
+          i=0
+          for u in "${URLS[@]}"; do
+            printf -v n "%02d" "$i"
+            curl -fSL -o "in/part.$n" "$u"
+            i=$((i+1))
+          done
+          cat in/part.* > in/input.mp4
+          echo "$SHA256  in/input.mp4" | sha256sum -c -
+          ls -l in/input.mp4
+      - name: Render V4 (locked recipe)
+        if: inputs.mode == 'render'
+        env:
+          ASSET_URLS: ${{ inputs.asset_urls }}
+          DURATION: ${{ inputs.duration }}
+          ASSET_NAME: ${{ inputs.asset_name }}
+          NUM: ${{ inputs.num }}
+        run: |
+          set -e
+          IFS=',' read -ra A <<< "$ASSET_URLS"
+          curl -fSL -o in/horror.cube "${A[0]}"
+          curl -fSL -o in/fog_white_alpha_v2.mov "${A[1]}"
+          curl -fSL -o in/flicker_black_alpha.mov "${A[2]}"
+          curl -fSL -o in/ambience.mp3 "${A[3]}"
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 in/input.mp4
+          FADEOUT=$(awk -v d="$DURATION" 'BEGIN{printf "%.3f", d-3}')
+          date +%s > render_start.txt
+          ffmpeg -y -v error -stats -t "$DURATION" -i in/input.mp4 -stream_loop -1 -i in/fog_white_alpha_v2.mov -stream_loop -1 -i in/flicker_black_alpha.mov -stream_loop -1 -i in/ambience.mp3 -filter_complex "[0:v]lut3d=file=in/horror.cube,vignette=angle=PI/6,noise=alls=10:allf=t,format=yuv420p[vg];[1:v]scale=1920:1080[fog];[vg][fog]overlay=0:0:eof_action=endall,format=yuv420p[fogged];[2:v]scale=1920:1080[flick];[fogged][flick]overlay=0:0:eof_action=endall,format=yuv420p[vout];[0:a]volume=13dB,alimiter=limit=0.89:level=false[voice];[3:a]atrim=0:$DURATION,asetpts=PTS-STARTPTS,volume=0.22,afade=t=in:st=0:d=2,afade=t=out:st=$FADEOUT:d=3,aresample=48000,aformat=channel_layouts=stereo[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=0,alimiter=limit=0.89:level=false[aout]" -map "[vout]" -map "[aout]" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -r 24 -c:a aac -b:a 192k -t "$DURATION" -shortest "out.mp4"
+          date +%s > render_end.txt
+          echo "render_seconds=$(( $(cat render_end.txt) - $(cat render_start.txt) ))"
+          ls -l out.mp4
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 out.mp4
+          ffmpeg -y -v info -i out.mp4 -af volumedetect -f null - 2>&1 | grep -E "mean_volume|max_volume" || echo "volumedetect: no output"
+          ffmpeg -y -v error -ss 300 -i out.mp4 -frames:v 1 "frame-${NUM}.jpg"
+          ls -l "frame-${NUM}.jpg"
+          mv out.mp4 "$ASSET_NAME"
+      - name: Prepare publish file
+        if: inputs.mode == 'publish'
+        env:
+          ASSET_NAME: ${{ inputs.asset_name }}
+        run: |
+          set -e
+          mv in/input.mp4 "$ASSET_NAME"
+          ls -l "$ASSET_NAME"
+      - name: Publish result as Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_NAME: ${{ inputs.asset_name }}
+          NUM: ${{ inputs.num }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -e
+          if [ "$MODE" = "render" ]; then
+            gh release upload hororidx-22-35 "$ASSET_NAME" "frame-${NUM}.jpg" --repo trianahalona-art/horror-render --clobber
+          else
+            gh release upload hororidx-22-35 "$ASSET_NAME" --repo trianahalona-art/horror-render --clobber
+          fi
+          gh release view hororidx-22-35 --repo trianahalona-art/horror-render --json assets --jq '.assets[] | "\(.name) \(.size)"'
